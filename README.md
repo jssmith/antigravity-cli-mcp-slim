@@ -106,6 +106,10 @@ Runs a single `agy` invocation in non-interactive print mode (`agy --print`).
 `agy` is an agentic assistant: it autonomously reads files in `directory`
 (and any `add_dir`) to fulfill the request, then prints the response.
 
+The tool returns **structured output** `{content, thread_id}` (plus the same
+text as plain content), analogous to Codex MCP's `{threadId, content}`. See
+[Conversation continuity](#conversation-continuity) for how `thread_id` works.
+
 | Parameter                       | Type     | Description                                                                                   |
 | ------------------------------- | -------- | --------------------------------------------------------------------------------------------- |
 | `query` (required)              | string   | Prompt sent verbatim to `agy --print`                                                         |
@@ -151,15 +155,36 @@ giving the agent read access to all three workspaces in one session.
 
 ## Conversation continuity
 
-`agy` can resume prior conversations. This wrapper exposes that directly and
-stays stateless itself:
+`agy` can resume prior conversations. This wrapper exposes that directly:
 
+- Each call **without** `continue`/`conversation` starts a **new** thread.
 - `continue: true` resumes the most recent conversation. Because "most recent"
-  is shared state, concurrent calls can race on it — prefer `conversation` when
-  it matters.
+  is shared state, concurrent calls can race on it — prefer `conversation`.
 - `conversation: "<ID>"` resumes a specific conversation by id.
 
-The two are mutually exclusive; passing both returns an error.
+`continue` and `conversation` are mutually exclusive; passing both returns an
+error.
+
+### `thread_id` and multiple threads
+
+Every result includes a `thread_id` in its structured output — the conversation
+UUID `agy` used for that `directory`. To run **multiple independent threads**,
+keep the `thread_id` from each call and pass it back as `conversation` on that
+thread's next turn. (Verified: two fresh calls in one directory produce two
+distinct threads, each resumable by its own id.)
+
+How `thread_id` is obtained, and its limits:
+
+- `agy` does not let a caller choose a conversation id (`--conversation` with an
+  unknown id prints `Warning: conversation "…" not found` and falls back). So the
+  wrapper **reads** the id from `agy`'s own state file
+  (`~/.gemini/antigravity-cli/cache/last_conversations.json`, overridable via
+  `ANTIGRAVITY_CLI_MCP_SLIM_CONV_CACHE`). This is undocumented internal state;
+  every read degrades to `thread_id: null` rather than failing.
+- That cache holds only **one** "most recent" id per directory. A `thread_id` for
+  a freshly-created thread is therefore reliable only when calls in the same
+  directory are not running concurrently. For parallel threads, use a distinct
+  `directory` per thread, or run each thread's turns sequentially.
 
 ## Timeout configuration
 

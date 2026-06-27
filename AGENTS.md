@@ -128,6 +128,28 @@ isn't working.
 it surfaces `agy`'s own error output on failure. Ensure `agy` is logged in
 before relying on the tool.
 
+### `thread_id` is read from agy's private cache (deliberate, bounded coupling)
+
+`agy` does not let a caller mint a conversation id (`--conversation <new-id>`
+warns "not found" and falls back), and `--print` never prints the id it used. To
+return a Codex-style `thread_id`, `_read_conversation_id` reads agy's own
+`last_conversations.json` (workspace → most-recent UUID). This is the **one**
+place the wrapper depends on undocumented agy internals, so it is contained to a
+single function that returns `None` on any failure — never raising, never
+blocking a result. The cache holds only one id per directory, so a fresh thread's
+id is reliable only when same-directory calls are not concurrent; this is
+documented in the `thread_id` output-schema description and the README. If a
+future agy exposes the conversation id directly (stdout/flag), prefer that and
+drop the cache read.
+
+### exit 0 with empty output is not success
+
+`agy` can exit 0 and print nothing when it swallows a backend error in print mode
+(observed: a model the account cannot access returns a 404 that is logged but
+never written to stdout/stderr). `_format_result` surfaces that as a `[WARNING]`
+with the argv rather than returning a blank string. Do not "simplify" this back
+to returning `stdout` verbatim. Regression test in `tests/test_call_tool.py`.
+
 ### Treat "add a direct dependency" as a re-think trigger
 
 Per the "minimum dependencies" principle above, anything beyond `mcp` should be

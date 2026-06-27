@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `model` parameter mapping to agy's `--model` flag (verified working in print
   mode for models the account can access).
+- Structured tool output `{content, thread_id}` (analogous to Codex MCP's
+  `{threadId, content}`), declared via the tool's `outputSchema`. `thread_id` is
+  agy's conversation UUID for the call's `directory`, read best-effort from agy's
+  own state (`last_conversations.json`); it is `null` when unavailable. Pass it
+  back as `conversation` to resume a specific thread. Because each call without
+  `continue`/`conversation` starts a new thread, retaining distinct thread_ids
+  lets a client interleave multiple threads (verified end-to-end). The cache path
+  is overridable via `ANTIGRAVITY_CLI_MCP_SLIM_CONV_CACHE`.
 
 ### Removed
 - `extra_args` raw flag passthrough. The parameter surface is now a closed

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import shutil
@@ -45,7 +46,34 @@ def _resolve_agy_cmd() -> str:
 AGY_CMD = _resolve_agy_cmd()
 DEFAULT_TIMEOUT = int(os.environ.get("ANTIGRAVITY_CLI_MCP_SLIM_TIMEOUT", "660"))
 
+# agy records, per workspace directory, the UUID of the most recent conversation
+# in this private cache file. We read it (best-effort) to return a thread_id the
+# caller can pass back as `conversation` to resume a specific thread. This is
+# undocumented agy-internal state; its path/format may change across agy
+# versions, so every read degrades to None rather than raising.
+_DEFAULT_CONV_CACHE = (
+    Path.home() / ".gemini" / "antigravity-cli" / "cache" / "last_conversations.json"
+)
+_conv_cache_env = os.environ.get("ANTIGRAVITY_CLI_MCP_SLIM_CONV_CACHE")
+CONV_CACHE = Path(_conv_cache_env).expanduser() if _conv_cache_env else _DEFAULT_CONV_CACHE
+
 server: Server = Server("antigravity-cli-mcp-slim")
+
+
+def _read_conversation_id(cwd: str) -> str | None:
+    """Best-effort lookup of agy's most-recent conversation UUID for `cwd`.
+
+    Returns None on any failure (cache missing, unreadable, malformed, or no
+    entry for this directory). Note: the cache holds only one "most recent"
+    conversation per directory, so this reliably identifies a freshly-created
+    thread only when calls in the same directory are not running concurrently.
+    """
+    try:
+        data = json.loads(CONV_CACHE.read_text())
+    except (OSError, ValueError):
+        return None
+    value = data.get(cwd) if isinstance(data, dict) else None
+    return value if isinstance(value, str) else None
 
 
 def _build_argv(
@@ -151,6 +179,7 @@ async def _run_agy(
         "stderr": stderr.decode("utf-8", errors="replace"),
         "argv": argv,
         "cwd": str(cwd_path),
+        "conversation_id": _read_conversation_id(str(cwd_path)),
     }
 
 
@@ -241,8 +270,9 @@ _TOOL_PROPS: dict[str, Any] = {
     "conversation": {
         "type": "string",
         "description": (
-            "Pass --conversation <ID>: resume a specific past conversation by id. "
-            "Mutually exclusive with `continue`."
+            "Pass --conversation <ID>: resume a specific past conversation by id "
+            "(e.g. a `thread_id` returned by a previous call). Mutually exclusive with "
+            "`continue`."
         ),
     },
     "print_timeout": {
@@ -261,6 +291,33 @@ _TOOL_PROPS: dict[str, Any] = {
     },
 }
 
+# Structured result shape (analogous to Codex MCP's {threadId, content}). Every
+# call returns both human-readable text content and this structured object.
+_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "content": {
+            "type": "string",
+            "description": "agy's response text, or an error/warning message.",
+        },
+        "thread_id": {
+            "type": ["string", "null"],
+            "description": (
+                "agy's conversation UUID for this `directory`, read from agy's own state "
+                "(null if unavailable). Pass it back as `conversation` to resume this exact "
+                "thread. Each call without `continue`/`conversation` starts a new thread, so "
+                "retaining distinct thread_ids lets you interleave multiple threads."
+            ),
+        },
+    },
+    "required": ["content", "thread_id"],
+}
+
+
+def _structured(text: str, thread_id: str | None) -> tuple[list[TextContent], dict[str, Any]]:
+    """Return both unstructured (text) and structured content for a tool result."""
+    return [TextContent(type="text", text=text)], {"content": text, "thread_id": thread_id}
+
 
 @server.list_tools()
 async def list_tools() -> list[Tool]:
@@ -271,32 +328,34 @@ async def list_tools() -> list[Tool]:
                 "Run a single agy (Antigravity CLI) invocation in non-interactive print mode. "
                 "agy is an agentic coding assistant that autonomously reads files and works inside "
                 "`directory` (plus any `add_dir`). The agy binary path is configurable via "
-                "$AGY_CMD."
+                "$AGY_CMD. Returns structured {content, thread_id}; pass thread_id back as "
+                "`conversation` to resume a specific thread."
             ),
             inputSchema={
                 "type": "object",
                 "properties": _TOOL_PROPS,
                 "required": ["query", "directory"],
             },
+            outputSchema=_OUTPUT_SCHEMA,
         ),
     ]
 
 
 @server.call_tool()
-async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
+async def call_tool(
+    name: str, arguments: dict[str, Any]
+) -> tuple[list[TextContent], dict[str, Any]]:
     if name != "consult_agy":
-        return [TextContent(type="text", text=f"unknown tool: {name}")]
+        return _structured(f"unknown tool: {name}", None)
 
     args = dict(arguments)
     continue_ = bool(args.get("continue", False))
     conversation = args.get("conversation")
     if continue_ and conversation:
-        return [
-            TextContent(
-                type="text",
-                text="[ERROR] `continue` and `conversation` are mutually exclusive; pass only one.",
-            )
-        ]
+        return _structured(
+            "[ERROR] `continue` and `conversation` are mutually exclusive; pass only one.",
+            None,
+        )
 
     argv = _build_argv(
         query=args["query"],
@@ -314,7 +373,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
         argv=argv,
         timeout=int(args.get("timeout_seconds") or DEFAULT_TIMEOUT),
     )
-    return [TextContent(type="text", text=_format_result(result))]
+    return _structured(_format_result(result), result.get("conversation_id"))
 
 
 async def _amain() -> None:
