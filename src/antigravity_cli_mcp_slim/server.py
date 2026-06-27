@@ -6,7 +6,10 @@ Design goals:
   * Forward-compatible: any new agy CLI flag is reachable via `extra_args`
     without server changes; the binary itself can be swapped via $AGY_CMD.
   * Safe: subprocess uses argv-list form (no shell), explicit cwd, hard timeout,
-    explicit env merge. Each invocation logs the exact argv to stderr.
+    explicit env merge, and an absolute argv[0] (resolved via $AGY_CMD) so a
+    caller-supplied env/PATH cannot redirect which binary runs. Each invocation
+    logs the exact argv to stderr, and an exit-0-with-empty-output is surfaced
+    as a warning rather than a blank success.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +28,21 @@ from mcp.types import TextContent, Tool
 
 logger = logging.getLogger("antigravity_cli_mcp_slim")
 
-AGY_CMD = os.environ.get("AGY_CMD", "agy")
+
+def _resolve_agy_cmd() -> str:
+    """Resolve $AGY_CMD (default 'agy') to an absolute path when possible.
+
+    Using an absolute argv[0] means a caller-supplied `env` (e.g. a poisoned
+    PATH) cannot redirect which binary we execute. If the binary cannot be
+    found we keep the configured value so the module still imports (e.g. in a
+    test environment without agy installed); `_run_agy` then surfaces a clear
+    OSError including the attempted argv at call time.
+    """
+    configured = os.environ.get("AGY_CMD", "agy")
+    return shutil.which(configured) or configured
+
+
+AGY_CMD = _resolve_agy_cmd()
 DEFAULT_TIMEOUT = int(os.environ.get("ANTIGRAVITY_CLI_MCP_SLIM_TIMEOUT", "660"))
 
 server: Server = Server("antigravity-cli-mcp-slim")
@@ -34,6 +52,7 @@ def _build_argv(
     *,
     query: str,
     add_dir: list[str] | None = None,
+    model: str | None = None,
     dangerously_skip_permissions: bool = False,
     sandbox: bool = False,
     continue_: bool = False,
@@ -48,6 +67,8 @@ def _build_argv(
     argv: list[str] = [AGY_CMD, "--print", query]
     for d in add_dir or []:
         argv += ["--add-dir", d]  # repeatable flag: one --add-dir per directory
+    if model:
+        argv += ["--model", model]
     if dangerously_skip_permissions:
         argv.append("--dangerously-skip-permissions")
     if sandbox:
@@ -137,7 +158,24 @@ async def _run_agy(
 
 def _format_result(result: dict[str, Any]) -> str:
     if result["ok"]:
-        return result["stdout"]
+        stdout = result.get("stdout", "")
+        if stdout.strip():
+            return stdout
+        # agy can exit 0 yet print nothing when the backend silently fails in
+        # print mode (observed: selecting a model the account cannot access
+        # returns a 404 that is logged but not written to stdout/stderr). A
+        # bare empty "success" would mask that, so surface a diagnostic instead.
+        parts = [
+            "[WARNING] agy exited 0 but produced no output. In print mode agy can "
+            "swallow backend errors (e.g. an inaccessible model, quota, or auth "
+            "problem); check agy's own log file for details."
+        ]
+        if result.get("stderr"):
+            parts.append(f"stderr:\n{result['stderr']}")
+        parts.append(f"argv: {result.get('argv')}")
+        if "cwd" in result:
+            parts.append(f"cwd: {result['cwd']}")
+        return "\n\n".join(parts)
     parts = [f"[ERROR] {result.get('error', 'agy failed')}"]
     if "returncode" in result:
         parts.append(f"returncode={result['returncode']}")
@@ -172,6 +210,14 @@ _TOOL_PROPS: dict[str, Any] = {
         "description": (
             "Extra workspace directories. Each entry maps to a separate agy --add-dir flag "
             "(repeatable, not comma-joined). Use to analyze multiple repositories in one call."
+        ),
+    },
+    "model": {
+        "type": "string",
+        "description": (
+            "Pass --model <name>: select the agy model for this session "
+            "(e.g. 'Gemini 3.1 Pro (High)'). Run `agy models` to list valid names. "
+            "Omit to use agy's configured default."
         ),
     },
     "dangerously_skip_permissions": {
@@ -270,6 +316,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
     argv = _build_argv(
         query=args["query"],
         add_dir=args.get("add_dir"),
+        model=args.get("model"),
         dangerously_skip_permissions=bool(args.get("dangerously_skip_permissions", False)),
         sandbox=bool(args.get("sandbox", False)),
         continue_=continue_,

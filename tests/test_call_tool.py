@@ -20,6 +20,17 @@ def test_format_result_ok_returns_stdout_verbatim():
     assert _format_result({"ok": True, "stdout": "hello\n"}) == "hello\n"
 
 
+def test_format_result_ok_but_empty_output_is_surfaced_as_warning():
+    # agy can exit 0 with no output when it swallows a backend error in print
+    # mode; this must not be returned as a blank success.
+    text = _format_result(
+        {"ok": True, "stdout": "   \n", "stderr": "", "argv": ["agy", "--print", "q"]}
+    )
+    assert "[WARNING]" in text
+    assert "no output" in text
+    assert "argv:" in text
+
+
 def test_format_result_error_includes_diagnostics_and_partial_stdout():
     text = _format_result(
         {

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `model` parameter mapping to agy's `--model` flag (verified working in print
+  mode for models the account can access).
+
+### Security / Hardening
+- `$AGY_CMD` is now resolved to an absolute path at startup via `shutil.which`,
+  so a caller-supplied `env`/`PATH` cannot redirect which binary is executed.
+  Falls back to the configured value (no crash) when agy is not installed.
+- An exit code of 0 with empty stdout is now surfaced as a `[WARNING]`
+  diagnostic instead of returning a blank success. agy can swallow backend
+  errors in print mode (observed: a model the account cannot access returns a
+  404 that is logged but never written to stdout/stderr).
+
 ## [0.1.0]
 
 ### Added
