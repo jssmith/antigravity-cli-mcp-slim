@@ -23,9 +23,13 @@ tries to be **easy to audit**.
 - **One third-party dependency** (`mcp`) — minimal supply-chain surface
 - **Faithful CLI mapping** — every typed parameter mirrors a real `agy` flag by
   name, so it is obvious which flags an invocation actually sets
-- **Forward-compatible** — any new or uncommon `agy` flag is reachable via
-  `extra_args` without touching this server
-- **Configurable binary path** — `$AGY_CMD` lets you swap or wrap the `agy` binary
+- **Closed allow-list** — the parameters are an explicit, reviewable set of agy
+  flags. There is no raw flag passthrough and no per-call environment override,
+  so an invocation is fully determined by typed inputs (a new agy flag requires
+  a small, reviewable server change)
+- **Configurable binary path** — `$AGY_CMD` lets you swap or wrap the `agy`
+  binary; it is resolved to an absolute path at startup so a poisoned `PATH`
+  cannot redirect which binary runs
 - **Transparent** — every invocation logs the exact argv to stderr
 
 Read `server.py` before you install. That is the point.
@@ -102,18 +106,21 @@ Runs a single `agy` invocation in non-interactive print mode (`agy --print`).
 `agy` is an agentic assistant: it autonomously reads files in `directory`
 (and any `add_dir`) to fulfill the request, then prints the response.
 
+The tool returns **structured output** `{content, thread_id}` (plus the same
+text as plain content), analogous to Codex MCP's `{threadId, content}`. See
+[Conversation continuity](#conversation-continuity) for how `thread_id` works.
+
 | Parameter                       | Type     | Description                                                                                   |
 | ------------------------------- | -------- | --------------------------------------------------------------------------------------------- |
 | `query` (required)              | string   | Prompt sent verbatim to `agy --print`                                                         |
 | `directory` (required)          | string   | Working directory (`agy` cwd); the default workspace root                                     |
 | `add_dir`                       | string[] | Extra workspace directories; each maps to one `--add-dir` (repeatable, not comma-joined)      |
+| `model`                         | string   | Pass `--model <name>` (e.g. `Gemini 3.5 Flash (High)`; run `agy models` for valid names)      |
 | `dangerously_skip_permissions`  | bool     | Pass `--dangerously-skip-permissions` (auto-approve all tool requests). See warning below     |
 | `sandbox`                       | bool     | Pass `--sandbox` (terminal restrictions enabled)                                              |
 | `continue`                      | bool     | Pass `--continue` (resume the most recent conversation). Mutually exclusive with `conversation` |
 | `conversation`                  | string   | Pass `--conversation <ID>` (resume a specific conversation). Mutually exclusive with `continue` |
 | `print_timeout`                 | string   | Pass `--print-timeout` (Go duration, e.g. `5m0s`). Keep shorter than `timeout_seconds`        |
-| `extra_args`                    | string[] | Raw CLI flags appended verbatim. Use for new/uncommon `agy` flags                             |
-| `env`                           | object   | Extra environment variables for the `agy` subprocess                                          |
 | `timeout_seconds`               | int      | Hard wall-clock timeout for the subprocess (default 660)                                      |
 
 ### Security note: `dangerously_skip_permissions`
@@ -148,15 +155,36 @@ giving the agent read access to all three workspaces in one session.
 
 ## Conversation continuity
 
-`agy` can resume prior conversations. This wrapper exposes that directly and
-stays stateless itself:
+`agy` can resume prior conversations. This wrapper exposes that directly:
 
+- Each call **without** `continue`/`conversation` starts a **new** thread.
 - `continue: true` resumes the most recent conversation. Because "most recent"
-  is shared state, concurrent calls can race on it — prefer `conversation` when
-  it matters.
+  is shared state, concurrent calls can race on it — prefer `conversation`.
 - `conversation: "<ID>"` resumes a specific conversation by id.
 
-The two are mutually exclusive; passing both returns an error.
+`continue` and `conversation` are mutually exclusive; passing both returns an
+error.
+
+### `thread_id` and multiple threads
+
+Every result includes a `thread_id` in its structured output — the conversation
+UUID `agy` used for that `directory`. To run **multiple independent threads**,
+keep the `thread_id` from each call and pass it back as `conversation` on that
+thread's next turn. (Verified: two fresh calls in one directory produce two
+distinct threads, each resumable by its own id.)
+
+How `thread_id` is obtained, and its limits:
+
+- `agy` does not let a caller choose a conversation id (`--conversation` with an
+  unknown id prints `Warning: conversation "…" not found` and falls back). So the
+  wrapper **reads** the id from `agy`'s own state file
+  (`~/.gemini/antigravity-cli/cache/last_conversations.json`, overridable via
+  `ANTIGRAVITY_CLI_MCP_SLIM_CONV_CACHE`). This is undocumented internal state;
+  every read degrades to `thread_id: null` rather than failing.
+- That cache holds only **one** "most recent" id per directory. A `thread_id` for
+  a freshly-created thread is therefore reliable only when calls in the same
+  directory are not running concurrently. For parallel threads, use a distinct
+  `directory` per thread, or run each thread's turns sequentially.
 
 ## Timeout configuration
 
@@ -170,21 +198,15 @@ Keep `timeout_seconds` longer than `print_timeout` so `agy` can finish or time
 out cleanly before the wrapper force-kills the subprocess. When you raise
 `print_timeout` for a long task, raise `timeout_seconds` to match.
 
-## Forward-compatibility example
+## Closed parameter surface
 
-If a future `agy` release adds a new flag (say `--super-mode`), use it
-immediately without updating this server:
-
-```jsonc
-{
-  "name": "consult_agy",
-  "arguments": {
-    "query": "...",
-    "directory": "...",
-    "extra_args": ["--super-mode"]
-  }
-}
-```
+The tool deliberately exposes only an explicit allow-list of `agy` flags — there
+is no raw flag passthrough and no per-call environment override. This keeps every
+invocation fully determined by typed, reviewable inputs and removes two escape
+hatches (smuggling `--dangerously-skip-permissions` past the typed parameter, and
+injecting `DYLD_INSERT_LIBRARIES` / `LD_PRELOAD` into the `agy` process). When a
+future `agy` release adds a flag worth exposing, add a typed parameter for it —
+a small, reviewable change.
 
 ## Configuration
 

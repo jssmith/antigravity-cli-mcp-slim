@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `model` parameter mapping to agy's `--model` flag (verified working in print
+  mode for models the account can access).
+- Structured tool output `{content, thread_id}` (analogous to Codex MCP's
+  `{threadId, content}`), declared via the tool's `outputSchema`. `thread_id` is
+  agy's conversation UUID for the call's `directory`, read best-effort from agy's
+  own state (`last_conversations.json`); it is `null` when unavailable. Pass it
+  back as `conversation` to resume a specific thread. Because each call without
+  `continue`/`conversation` starts a new thread, retaining distinct thread_ids
+  lets a client interleave multiple threads (verified end-to-end). The cache path
+  is overridable via `ANTIGRAVITY_CLI_MCP_SLIM_CONV_CACHE`.
+
+### Removed
+- `extra_args` raw flag passthrough. The parameter surface is now a closed
+  allow-list of typed agy flags, so an invocation cannot smuggle in flags like
+  `--dangerously-skip-permissions` outside the explicit typed parameter. New agy
+  flags now require a (small, reviewable) server change instead.
+- `env` per-call environment passthrough. agy authenticates via the system
+  keyring / Google Sign-In (not env vars) and the child already inherits the
+  server's environment, so the parameter had no legitimate use and was a
+  code-execution vector (e.g. `DYLD_INSERT_LIBRARIES` / `LD_PRELOAD`).
+
+### Security / Hardening
+- `$AGY_CMD` is now resolved to an absolute path at startup via `shutil.which`,
+  so a caller-supplied `env`/`PATH` cannot redirect which binary is executed.
+  Falls back to the configured value (no crash) when agy is not installed.
+- An exit code of 0 with empty stdout is now surfaced as a `[WARNING]`
+  diagnostic instead of returning a blank success. agy can swallow backend
+  errors in print mode (observed: a model the account cannot access returns a
+  404 that is logged but never written to stdout/stderr).
+
 ## [0.1.0]
 
 ### Added

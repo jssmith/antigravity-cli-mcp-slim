@@ -35,21 +35,27 @@ choice; **default toward auditability**.
   **`mcp>=1.0.0` only**. Adding a direct dependency expands supply-chain
   surface; always check whether the standard library can do the job first.
 - **Faithful CLI mapping**: typed parameters mirror the actual `agy` flag names
-  one-to-one (`add_dir` → `--add-dir`, `dangerously_skip_permissions` →
-  `--dangerously-skip-permissions`, `continue` → `--continue`, `conversation` →
-  `--conversation`, `sandbox` → `--sandbox`, `print_timeout` →
-  `--print-timeout`). Do **not** soften or rename flags: the parameter surface
-  should make it obvious which CLI flags an invocation actually sets. The
-  `dangerously_` prefix is kept precisely because the danger should be visible.
-- **Forward-compatible**: unknown / rare flags flow through
-  `extra_args: string[]` verbatim. The server should not need to be re-released
-  every time the upstream `agy` CLI grows a new flag.
+  one-to-one (`add_dir` → `--add-dir`, `model` → `--model`,
+  `dangerously_skip_permissions` → `--dangerously-skip-permissions`,
+  `continue` → `--continue`, `conversation` → `--conversation`, `sandbox` →
+  `--sandbox`, `print_timeout` → `--print-timeout`). Do **not** soften or rename
+  flags: the parameter surface should make it obvious which CLI flags an
+  invocation actually sets. The `dangerously_` prefix is kept precisely because
+  the danger should be visible.
+- **Closed allow-list (no raw passthrough)**: the parameters are an explicit,
+  reviewable set. There is intentionally **no** `extra_args` raw flag passthrough
+  and **no** per-call `env` override — both were escape hatches (one could
+  smuggle `--dangerously-skip-permissions` past the typed parameter; the other
+  could inject `DYLD_INSERT_LIBRARIES` / `LD_PRELOAD` into the `agy` process).
+  When upstream `agy` grows a flag worth exposing, add a typed parameter for it
+  rather than reintroducing a passthrough.
 - **Transparent**: every subprocess invocation logs its full argv to stderr
   (`logger.info("exec %s ...")`).
 - **No shell**: always use `asyncio.create_subprocess_exec` with an argv list.
   `shell=True` and string-concatenated commands are forbidden.
 - **Configurable binary**: keep `$AGY_CMD` working so users can swap or wrap the
-  `agy` binary.
+  `agy` binary. It is resolved to an absolute path at startup (`shutil.which`)
+  so a caller-supplied `PATH` cannot redirect which binary runs.
 
 ## Build / test / lint
 
@@ -121,6 +127,28 @@ isn't working.
 `agy` runs against an authenticated account. This wrapper does not manage auth;
 it surfaces `agy`'s own error output on failure. Ensure `agy` is logged in
 before relying on the tool.
+
+### `thread_id` is read from agy's private cache (deliberate, bounded coupling)
+
+`agy` does not let a caller mint a conversation id (`--conversation <new-id>`
+warns "not found" and falls back), and `--print` never prints the id it used. To
+return a Codex-style `thread_id`, `_read_conversation_id` reads agy's own
+`last_conversations.json` (workspace → most-recent UUID). This is the **one**
+place the wrapper depends on undocumented agy internals, so it is contained to a
+single function that returns `None` on any failure — never raising, never
+blocking a result. The cache holds only one id per directory, so a fresh thread's
+id is reliable only when same-directory calls are not concurrent; this is
+documented in the `thread_id` output-schema description and the README. If a
+future agy exposes the conversation id directly (stdout/flag), prefer that and
+drop the cache read.
+
+### exit 0 with empty output is not success
+
+`agy` can exit 0 and print nothing when it swallows a backend error in print mode
+(observed: a model the account cannot access returns a 404 that is logged but
+never written to stdout/stderr). `_format_result` surfaces that as a `[WARNING]`
+with the argv rather than returning a blank string. Do not "simplify" this back
+to returning `stdout` verbatim. Regression test in `tests/test_call_tool.py`.
 
 ### Treat "add a direct dependency" as a re-think trigger
 

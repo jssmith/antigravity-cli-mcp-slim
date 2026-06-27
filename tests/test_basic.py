@@ -25,6 +25,14 @@ def test_build_argv_add_dir_is_repeated_not_comma_joined():
     assert "/a,/b,/c" not in argv
 
 
+def test_build_argv_model():
+    argv = _build_argv(query="q", model="Gemini 3.1 Pro (High)")
+    idx = argv.index("--model")
+    assert argv[idx + 1] == "Gemini 3.1 Pro (High)"
+    # model must not displace the prompt from its slot right after --print.
+    assert argv[:3] == [AGY_CMD, "--print", "q"]
+
+
 def test_build_argv_dangerously_skip_permissions():
     argv = _build_argv(query="q", dangerously_skip_permissions=True)
     assert "--dangerously-skip-permissions" in argv
@@ -60,30 +68,26 @@ def test_build_argv_print_timeout():
     assert argv[idx + 1] == "10m0s"
 
 
-def test_build_argv_extra_args_appended_verbatim():
-    argv = _build_argv(query="q", extra_args=["--log-file", "/tmp/agy.log"])
-    assert argv[-2:] == ["--log-file", "/tmp/agy.log"]
-
-
 def test_build_argv_all_typed_flags_combine():
     argv = _build_argv(
         query="q",
         add_dir=["/x"],
+        model="Gemini 3.5 Flash (High)",
         dangerously_skip_permissions=True,
         sandbox=True,
         conversation="cid",
         print_timeout="5m0s",
-        extra_args=["--custom"],
     )
     for token in (
         "--add-dir",
         "/x",
+        "--model",
+        "Gemini 3.5 Flash (High)",
         "--dangerously-skip-permissions",
         "--sandbox",
         "--conversation",
         "cid",
         "--print-timeout",
         "5m0s",
-        "--custom",
     ):
         assert token in argv
