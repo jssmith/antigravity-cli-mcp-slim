@@ -2,9 +2,9 @@
 
 Design goals:
   * Auditable: a single file with only one third-party dependency (`mcp`),
-    readable end-to-end in one sitting.
-  * Forward-compatible: any new agy CLI flag is reachable via `extra_args`
-    without server changes; the binary itself can be swapped via $AGY_CMD.
+    readable end-to-end in one sitting. The parameter surface is an explicit,
+    closed allow-list of agy flags (no raw arg/env passthrough), so every
+    invocation is fully determined by typed, reviewable inputs.
   * Safe: subprocess uses argv-list form (no shell), explicit cwd, hard timeout,
     explicit env merge, and an absolute argv[0] (resolved via $AGY_CMD) so a
     caller-supplied env/PATH cannot redirect which binary runs. Each invocation
@@ -58,7 +58,6 @@ def _build_argv(
     continue_: bool = False,
     conversation: str | None = None,
     print_timeout: str | None = None,
-    extra_args: list[str] | None = None,
 ) -> list[str]:
     # The prompt must be the token immediately after --print. agy treats
     # --print as a string flag, so anything placed between --print and the
@@ -79,8 +78,6 @@ def _build_argv(
         argv.append("--continue")
     if print_timeout:
         argv += ["--print-timeout", print_timeout]
-    if extra_args:
-        argv += list(extra_args)
     return argv
 
 
@@ -89,7 +86,6 @@ async def _run_agy(
     cwd: str,
     argv: list[str],
     timeout: int,
-    env_overrides: dict[str, str] | None = None,
     stdin_text: str | None = None,
 ) -> dict[str, Any]:
     cwd_path = Path(cwd).expanduser().resolve()
@@ -100,9 +96,11 @@ async def _run_agy(
             "argv": argv,
         }
 
+    # The child inherits this server's environment (needed for agy's keyring /
+    # Google Sign-In auth). We intentionally do NOT accept per-call env
+    # overrides: agy needs no env to authenticate, and an arbitrary env is a
+    # code-execution vector (e.g. DYLD_INSERT_LIBRARIES / LD_PRELOAD).
     env = os.environ.copy()
-    if env_overrides:
-        env.update({k: str(v) for k, v in env_overrides.items()})
 
     logger.info("exec %s (cwd=%s, timeout=%ss)", argv, cwd_path, timeout)
 
@@ -255,19 +253,6 @@ _TOOL_PROPS: dict[str, Any] = {
             "wrapper kills it."
         ),
     },
-    "extra_args": {
-        "type": "array",
-        "items": {"type": "string"},
-        "description": (
-            "Raw CLI flags appended verbatim (one token per element). "
-            "Use to reach new or uncommon agy flags (e.g. --log-file) without updating this server."
-        ),
-    },
-    "env": {
-        "type": "object",
-        "additionalProperties": {"type": "string"},
-        "description": "Extra environment variables for the agy subprocess.",
-    },
     "timeout_seconds": {
         "type": "integer",
         "minimum": 30,
@@ -285,8 +270,8 @@ async def list_tools() -> list[Tool]:
             description=(
                 "Run a single agy (Antigravity CLI) invocation in non-interactive print mode. "
                 "agy is an agentic coding assistant that autonomously reads files and works inside "
-                "`directory` (plus any `add_dir`). Forward-compatible: unknown CLI flags can be "
-                "passed via `extra_args`. The agy binary path is configurable via $AGY_CMD."
+                "`directory` (plus any `add_dir`). The agy binary path is configurable via "
+                "$AGY_CMD."
             ),
             inputSchema={
                 "type": "object",
@@ -322,14 +307,12 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
         continue_=continue_,
         conversation=conversation,
         print_timeout=args.get("print_timeout"),
-        extra_args=args.get("extra_args"),
     )
 
     result = await _run_agy(
         cwd=args["directory"],
         argv=argv,
         timeout=int(args.get("timeout_seconds") or DEFAULT_TIMEOUT),
-        env_overrides=args.get("env"),
     )
     return [TextContent(type="text", text=_format_result(result))]
 

@@ -11,6 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `model` parameter mapping to agy's `--model` flag (verified working in print
   mode for models the account can access).
 
+### Removed
+- `extra_args` raw flag passthrough. The parameter surface is now a closed
+  allow-list of typed agy flags, so an invocation cannot smuggle in flags like
+  `--dangerously-skip-permissions` outside the explicit typed parameter. New agy
+  flags now require a (small, reviewable) server change instead.
+- `env` per-call environment passthrough. agy authenticates via the system
+  keyring / Google Sign-In (not env vars) and the child already inherits the
+  server's environment, so the parameter had no legitimate use and was a
+  code-execution vector (e.g. `DYLD_INSERT_LIBRARIES` / `LD_PRELOAD`).
+
 ### Security / Hardening
 - `$AGY_CMD` is now resolved to an absolute path at startup via `shutil.which`,
   so a caller-supplied `env`/`PATH` cannot redirect which binary is executed.

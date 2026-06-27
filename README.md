@@ -23,9 +23,13 @@ tries to be **easy to audit**.
 - **One third-party dependency** (`mcp`) — minimal supply-chain surface
 - **Faithful CLI mapping** — every typed parameter mirrors a real `agy` flag by
   name, so it is obvious which flags an invocation actually sets
-- **Forward-compatible** — any new or uncommon `agy` flag is reachable via
-  `extra_args` without touching this server
-- **Configurable binary path** — `$AGY_CMD` lets you swap or wrap the `agy` binary
+- **Closed allow-list** — the parameters are an explicit, reviewable set of agy
+  flags. There is no raw flag passthrough and no per-call environment override,
+  so an invocation is fully determined by typed inputs (a new agy flag requires
+  a small, reviewable server change)
+- **Configurable binary path** — `$AGY_CMD` lets you swap or wrap the `agy`
+  binary; it is resolved to an absolute path at startup so a poisoned `PATH`
+  cannot redirect which binary runs
 - **Transparent** — every invocation logs the exact argv to stderr
 
 Read `server.py` before you install. That is the point.
@@ -107,13 +111,12 @@ Runs a single `agy` invocation in non-interactive print mode (`agy --print`).
 | `query` (required)              | string   | Prompt sent verbatim to `agy --print`                                                         |
 | `directory` (required)          | string   | Working directory (`agy` cwd); the default workspace root                                     |
 | `add_dir`                       | string[] | Extra workspace directories; each maps to one `--add-dir` (repeatable, not comma-joined)      |
+| `model`                         | string   | Pass `--model <name>` (e.g. `Gemini 3.5 Flash (High)`; run `agy models` for valid names)      |
 | `dangerously_skip_permissions`  | bool     | Pass `--dangerously-skip-permissions` (auto-approve all tool requests). See warning below     |
 | `sandbox`                       | bool     | Pass `--sandbox` (terminal restrictions enabled)                                              |
 | `continue`                      | bool     | Pass `--continue` (resume the most recent conversation). Mutually exclusive with `conversation` |
 | `conversation`                  | string   | Pass `--conversation <ID>` (resume a specific conversation). Mutually exclusive with `continue` |
 | `print_timeout`                 | string   | Pass `--print-timeout` (Go duration, e.g. `5m0s`). Keep shorter than `timeout_seconds`        |
-| `extra_args`                    | string[] | Raw CLI flags appended verbatim. Use for new/uncommon `agy` flags                             |
-| `env`                           | object   | Extra environment variables for the `agy` subprocess                                          |
 | `timeout_seconds`               | int      | Hard wall-clock timeout for the subprocess (default 660)                                      |
 
 ### Security note: `dangerously_skip_permissions`
@@ -170,21 +173,15 @@ Keep `timeout_seconds` longer than `print_timeout` so `agy` can finish or time
 out cleanly before the wrapper force-kills the subprocess. When you raise
 `print_timeout` for a long task, raise `timeout_seconds` to match.
 
-## Forward-compatibility example
+## Closed parameter surface
 
-If a future `agy` release adds a new flag (say `--super-mode`), use it
-immediately without updating this server:
-
-```jsonc
-{
-  "name": "consult_agy",
-  "arguments": {
-    "query": "...",
-    "directory": "...",
-    "extra_args": ["--super-mode"]
-  }
-}
-```
+The tool deliberately exposes only an explicit allow-list of `agy` flags — there
+is no raw flag passthrough and no per-call environment override. This keeps every
+invocation fully determined by typed, reviewable inputs and removes two escape
+hatches (smuggling `--dangerously-skip-permissions` past the typed parameter, and
+injecting `DYLD_INSERT_LIBRARIES` / `LD_PRELOAD` into the `agy` process). When a
+future `agy` release adds a flag worth exposing, add a typed parameter for it —
+a small, reviewable change.
 
 ## Configuration
 

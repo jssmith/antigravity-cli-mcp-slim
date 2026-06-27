@@ -35,21 +35,27 @@ choice; **default toward auditability**.
   **`mcp>=1.0.0` only**. Adding a direct dependency expands supply-chain
   surface; always check whether the standard library can do the job first.
 - **Faithful CLI mapping**: typed parameters mirror the actual `agy` flag names
-  one-to-one (`add_dir` → `--add-dir`, `dangerously_skip_permissions` →
-  `--dangerously-skip-permissions`, `continue` → `--continue`, `conversation` →
-  `--conversation`, `sandbox` → `--sandbox`, `print_timeout` →
-  `--print-timeout`). Do **not** soften or rename flags: the parameter surface
-  should make it obvious which CLI flags an invocation actually sets. The
-  `dangerously_` prefix is kept precisely because the danger should be visible.
-- **Forward-compatible**: unknown / rare flags flow through
-  `extra_args: string[]` verbatim. The server should not need to be re-released
-  every time the upstream `agy` CLI grows a new flag.
+  one-to-one (`add_dir` → `--add-dir`, `model` → `--model`,
+  `dangerously_skip_permissions` → `--dangerously-skip-permissions`,
+  `continue` → `--continue`, `conversation` → `--conversation`, `sandbox` →
+  `--sandbox`, `print_timeout` → `--print-timeout`). Do **not** soften or rename
+  flags: the parameter surface should make it obvious which CLI flags an
+  invocation actually sets. The `dangerously_` prefix is kept precisely because
+  the danger should be visible.
+- **Closed allow-list (no raw passthrough)**: the parameters are an explicit,
+  reviewable set. There is intentionally **no** `extra_args` raw flag passthrough
+  and **no** per-call `env` override — both were escape hatches (one could
+  smuggle `--dangerously-skip-permissions` past the typed parameter; the other
+  could inject `DYLD_INSERT_LIBRARIES` / `LD_PRELOAD` into the `agy` process).
+  When upstream `agy` grows a flag worth exposing, add a typed parameter for it
+  rather than reintroducing a passthrough.
 - **Transparent**: every subprocess invocation logs its full argv to stderr
   (`logger.info("exec %s ...")`).
 - **No shell**: always use `asyncio.create_subprocess_exec` with an argv list.
   `shell=True` and string-concatenated commands are forbidden.
 - **Configurable binary**: keep `$AGY_CMD` working so users can swap or wrap the
-  `agy` binary.
+  `agy` binary. It is resolved to an absolute path at startup (`shutil.which`)
+  so a caller-supplied `PATH` cannot redirect which binary runs.
 
 ## Build / test / lint
 
